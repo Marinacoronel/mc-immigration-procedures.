@@ -837,8 +837,21 @@ function mcPlayNext(token){
       const avatar=$('officerAvatar');if(avatar)avatar.classList.remove('speaking');
     }
   };
-  // Importante: no llamar cancel() ni resume() antes de speak() en iOS.
+  // En iOS Safari la síntesis puede quedar pausada aunque dispare onstart/onend.
+  // Se inicia primero la frase y después se solicita reanudar el motor.
+  // No se usa cancel(): en algunas versiones de Safari puede dejarlo sin sonido.
   synth.speak(utterance);
+  try {
+    if (typeof synth.resume === 'function') synth.resume();
+    // Segundo intento breve por si iOS reporta el motor como pausado al iniciar.
+    window.setTimeout(() => {
+      if (token === mcSpeechSequenceToken && synth.paused && typeof synth.resume === 'function') {
+        try { synth.resume(); } catch (resumeError) { console.warn('Safari no pudo reanudar la voz:', resumeError); }
+      }
+    }, 250);
+  } catch (resumeError) {
+    console.warn('Safari no pudo reanudar la voz automáticamente:', resumeError);
+  }
 }
 function mcStartSpeech(items){
   const synth=mcSpeechEngine();
