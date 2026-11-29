@@ -778,16 +778,48 @@ function mcMakeUtterance(text,lang){
   }
   const utterance=new Utterance(String(text==null?'':text));
   const wantedLang=lang||'en-US';
+  const isSpanish=/^es(?:-|$)/i.test(wantedLang);
   utterance.lang=wantedLang;
-  utterance.rate=0.9;
+  // Conservamos exactamente la configuración de inglés. Para español,
+  // bajamos un poco la velocidad para mejorar la articulación y las pausas.
+  utterance.rate=isSpanish?0.82:0.9;
   utterance.pitch=1;
   utterance.volume=1;
 
-  // Compatibilidad iOS Safari: no forzar un objeto SpeechSynthesisVoice.
-  // En iPhone, getVoices() puede devolver voces antes de que el motor de
-  // audio esté listo; asignar una de ellas puede disparar onstart y quedar
-  // sin sonido. Dejamos que iOS elija su voz del sistema según utterance.lang.
-  // Esto conserva inglés/español y evita depender de voces descargadas.
+  if(isSpanish){
+    // Priorizar español latinoamericano y, cuando el navegador lo identifique,
+    // una voz femenina disponible. La selección solo usa voces instaladas.
+    const voices=mcGetVoices().filter(voice=>/^es(?:-|$)/i.test(voice.lang||''));
+    const localeRank=lang=>{
+      const value=String(lang||'').toLowerCase();
+      if(value==='es-mx')return 0;
+      if(value==='es-419')return 1;
+      if(value==='es-us')return 2;
+      if(value==='es-co')return 3;
+      if(value==='es-ar')return 4;
+      if(value==='es-es')return 5;
+      return 6;
+    };
+    const femaleName=/female|woman|paulina|monica|mónica|luciana|sofia|sofía|sabina|helena|isabela|isabella|camila|valentina|laura|marisol/i;
+    voices.sort((a,b)=>{
+      const localeDifference=localeRank(a.lang)-localeRank(b.lang);
+      if(localeDifference)return localeDifference;
+      return Number(femaleName.test(b.name||''))-Number(femaleName.test(a.name||''));
+    });
+    if(voices.length){
+      // Alinear el idioma solicitado con la voz española disponible mejor
+      // clasificada, sin imponer una voz concreta en Safari de iPhone.
+      utterance.lang=voices[0].lang||'es-MX';
+      const isAppleMobile=/iPad|iPhone|iPod/.test(navigator.userAgent||'') ||
+        (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+      if(!isAppleMobile){
+        try{utterance.voice=voices[0];}catch(error){console.warn('No se pudo asignar la voz española:',error);}
+      }
+    }else{
+      // Si todavía no hay voces cargadas, pedir español latinoamericano.
+      utterance.lang='es-MX';
+    }
+  }
   return utterance;
 }
 function mcGetVoices(){
