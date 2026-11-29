@@ -758,12 +758,14 @@ $('twelveMic').onclick=()=>{$('twelveStatus').textContent='🎙️ Escuchando…
 $('twelveNext').onclick=()=>{if(twelveIndex<11){twelveIndex++;renderTwelve();}else{$('twelveStatus').innerHTML=twelveCorrect>=9?`<span class="correct">✓ Resultado: ${twelveCorrect}/12. ¡Buen trabajo!</span>`:`Resultado: ${twelveCorrect}/12. Sigue practicando.`;$('twelveAnswer').textContent='Simulacro terminado. Pulsa “Comenzar simulacro de 12” para repetir.';$('twelveScore').textContent=`Resultado final: ${twelveCorrect} de 12`;}};
 $('next').onclick=()=>{qi=(qi+1)%order.length;renderQ()};$('prev').onclick=()=>{qi=(qi-1+order.length)%order.length;renderQ()};
 $('shuffle').onclick=()=>{for(let i=order.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[order[i],order[j]]=[order[j],order[i]]}qi=0;renderQ()};
-// Motor de voz reforzado para Safari en iPhone/iPad.
-// Mantiene la llamada a speechSynthesis.speak() dentro del toque del usuario.
+// Motor de voz compatible con Safari/iOS y Chrome.
+// No fuerza una voz descargada: iOS a veces termina la locución sin sonido
+// cuando se asigna una voz que todavía no está disponible.
 let mcSpeechUtterance = null;
 let mcSpeechSequenceToken = 0;
 let mcSpeechQueue = [];
 let mcSpeechQueueIndex = 0;
+let mcSpeechKeepAlive = null;
 
 function mcSpeechEngine(){
   return window.speechSynthesis || window.webkitSpeechSynthesis || null;
@@ -775,46 +777,63 @@ function mcMakeUtterance(text,lang){
   const Utterance=mcUtteranceConstructor();
   if(typeof Utterance!=='function') throw new Error('El navegador no ofrece SpeechSynthesisUtterance.');
   const u=new Utterance(String(text==null?'':text));
-  const wanted=lang||'en-US';
-  u.lang=wanted;
-  u.rate=0.9;
+  u.lang=lang||'en-US';
+  u.rate=0.88;
   u.pitch=1;
   u.volume=1;
-  // Si Safari ya cargó sus voces, seleccionar una compatible; si no,
-  // dejar que iOS use su voz predeterminada para el idioma solicitado.
-  try{
-    const voices=mcSpeechEngine().getVoices();
-    const base=wanted.toLowerCase().split('-')[0];
-    const voice=voices.find(v=>v.lang&&v.lang.toLowerCase()===wanted.toLowerCase()) ||
-      voices.find(v=>v.lang&&v.lang.toLowerCase().startsWith(base+'-')) ||
-      voices.find(v=>v.lang&&v.lang.toLowerCase()===base);
-    if(voice)u.voice=voice;
-  }catch(e){console.warn('No se pudo seleccionar la voz; se usará la predeterminada.',e);}
+  // Importante: no asignar u.voice. Safari/iOS puede quedar mudo con voces
+  // seleccionadas antes de que el sistema termine de cargarlas.
   return u;
 }
 function mcSetSpeechStatus(message){
   const ids=['officerVoiceStatus','civicsSpeechStatus','interviewSpeechStatus','studyStatus','writeFeedback','phraseStatus'];
-  for(const id of ids){const el=$(id);if(el){el.textContent=message;}}
+  for(const id of ids){const el=$(id);if(el)el.textContent=message;}
 }
 function mcStopSpeech(){
   mcSpeechSequenceToken++;
   mcSpeechQueue=[];
   mcSpeechQueueIndex=0;
+  if(mcSpeechKeepAlive){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;}
   const synth=mcSpeechEngine();
   try{if(synth)synth.cancel();}catch(e){console.warn('No se pudo detener el audio:',e);}
   mcSpeechUtterance=null;
   const avatar=$('officerAvatar');if(avatar)avatar.classList.remove('speaking');
 }
+function mcSpeechChunks(text){
+  const normalized=String(text||'').replace(/\s+/g,' ').trim();
+  if(normalized.length<=180)return [normalized];
+  const sentences=normalized.match(/[^.!?]+[.!?]*/g)||[normalized];
+  const chunks=[];
+  let part='';
+  sentences.forEach(sentence=>{
+    const clean=sentence.trim();
+    if(!clean)return;
+    if((part+' '+clean).trim().length<=180){part=(part+' '+clean).trim();return;}
+    if(part)chunks.push(part);
+    if(clean.length<=180){part=clean;return;}
+    let rest=clean;
+    while(rest.length>180){
+      let cut=rest.lastIndexOf(' ',180);
+      if(cut<80)cut=180;
+      chunks.push(rest.slice(0,cut).trim());
+      rest=rest.slice(cut).trim();
+    }
+    part=rest;
+  });
+  if(part)chunks.push(part);
+  return chunks;
+}
 function mcPlayNext(token){
   if(token!==mcSpeechSequenceToken)return;
   if(mcSpeechQueueIndex>=mcSpeechQueue.length){
     mcSpeechUtterance=null;
+    if(mcSpeechKeepAlive){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;}
     mcSetSpeechStatus('Audio terminado.');
     const avatar=$('officerAvatar');if(avatar)avatar.classList.remove('speaking');
     return;
   }
   const synth=mcSpeechEngine();
-  if(!synth||typeof synth.speak!=='function')throw new Error('Safari no ofrece el motor de lectura de voz.');
+  if(!synth||typeof synth.speak!=='function')throw new Error('El navegador no ofrece el motor de lectura de voz.');
   const item=mcSpeechQueue[mcSpeechQueueIndex++];
   const utterance=mcMakeUtterance(item.text,item.lang);
   mcSpeechUtterance=utterance;
@@ -823,55 +842,51 @@ function mcPlayNext(token){
     const avatar=$('officerAvatar');if(avatar)avatar.classList.add('speaking');
   };
   utterance.onend=()=>{
-    if(token===mcSpeechSequenceToken){
-      // Safari/iOS es más estable al separar brevemente frases consecutivas.
-      window.setTimeout(()=>mcPlayNext(token),120);
-    }
+    if(token===mcSpeechSequenceToken)window.setTimeout(()=>mcPlayNext(token),180);
   };
   utterance.onerror=event=>{
     console.error('Error de lectura en voz alta:',event&&event.error,event);
     if(token===mcSpeechSequenceToken){
       mcSpeechUtterance=null;
-      mcSpeechQueue=[];
-      mcSetSpeechStatus('No se pudo reproducir la voz. Comprueba que el iPhone no esté en silencio y vuelve a tocar Escuchar.');
+      if(mcSpeechKeepAlive){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;}
+      mcSetSpeechStatus('No se pudo reproducir la voz. Comprueba el volumen del iPhone y vuelve a tocar Escuchar.');
       const avatar=$('officerAvatar');if(avatar)avatar.classList.remove('speaking');
     }
   };
-  // En iOS Safari la síntesis puede quedar pausada aunque dispare onstart/onend.
-  // Se inicia primero la frase y después se solicita reanudar el motor.
-  // No se usa cancel(): en algunas versiones de Safari puede dejarlo sin sonido.
+  // speak() se ejecuta directamente dentro del toque del usuario.
   synth.speak(utterance);
-  try {
-    if (typeof synth.resume === 'function') synth.resume();
-    // Segundo intento breve por si iOS reporta el motor como pausado al iniciar.
-    window.setTimeout(() => {
-      if (token === mcSpeechSequenceToken && synth.paused && typeof synth.resume === 'function') {
-        try { synth.resume(); } catch (resumeError) { console.warn('Safari no pudo reanudar la voz:', resumeError); }
-      }
-    }, 250);
-  } catch (resumeError) {
-    console.warn('Safari no pudo reanudar la voz automáticamente:', resumeError);
-  }
+  try{if(typeof synth.resume==='function')synth.resume();}catch(e){console.warn(e);}
 }
 function mcStartSpeech(items){
   const synth=mcSpeechEngine();
   if(!synth||typeof synth.speak!=='function'||typeof mcUtteranceConstructor()!=='function'){
-    mcSetSpeechStatus('Este navegador no ofrece lectura en voz alta. Abre la aplicación en Safari actualizado.');
+    mcSetSpeechStatus('Este navegador no ofrece lectura en voz alta. Actualiza Safari o Chrome.');
     return;
   }
-  const queue=(items||[]).map(item=>({text:String(item.text||'').replace(/\s+/g,' ').trim(),lang:item.lang||'en-US'})).filter(item=>item.text);
+  const queue=[];
+  (items||[]).forEach(item=>{
+    const lang=item.lang||'en-US';
+    mcSpeechChunks(item.text).filter(Boolean).forEach(text=>queue.push({text,lang}));
+  });
   if(!queue.length){mcSetSpeechStatus('No hay texto para escuchar.');return;}
-  // No cancelar el motor aquí: en Safari iOS cancel() seguido de speak()
-  // puede dejar la síntesis muda. Cada toque inicia la nueva secuencia.
+  // Detener una lectura anterior antes de iniciar la nueva.
+  if(mcSpeechKeepAlive){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;}
+  try{if(synth.speaking||synth.pending)synth.cancel();}catch(e){console.warn(e);}
   mcSpeechSequenceToken++;
   const token=mcSpeechSequenceToken;
   mcSpeechQueue=queue;
   mcSpeechQueueIndex=0;
   mcSetSpeechStatus('Preparando audio…');
+  // iOS a veces pausa la síntesis en segundo plano; reanudar mientras habla.
+  mcSpeechKeepAlive=setInterval(()=>{
+    if(token!==mcSpeechSequenceToken){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;return;}
+    try{if(synth.paused&&typeof synth.resume==='function')synth.resume();}catch(e){console.warn(e);}
+  },1000);
   try{mcPlayNext(token);}
   catch(error){
     console.error('No se pudo iniciar la lectura:',error);
-    mcSetSpeechStatus('Safari no pudo iniciar el audio. Vuelve a tocar Escuchar.');
+    if(mcSpeechKeepAlive){clearInterval(mcSpeechKeepAlive);mcSpeechKeepAlive=null;}
+    mcSetSpeechStatus('No se pudo iniciar el audio. Vuelve a tocar Escuchar.');
   }
 }
 function speak(t,lang='en-US'){
